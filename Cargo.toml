@@ -1,6 +1,6 @@
 [package]
 name = "sshproxy-rust"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2021"
 documentation = "https://aryabhatt.github.io/sshproxy-rust/"
 
@@ -17,6 +17,7 @@ rpassword = "7.3"
 whoami = "1.5"
 totp-lite = "2.0"
 data-encoding = "2.5"
+chrono = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.5.1"

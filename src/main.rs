@@ -23,7 +23,7 @@ const SCOPE: &str = "default";
     author = "Dinesh Kumar",
     about = "Retrieve NERSC SSH keys using system credential storage",
     long_about = None,
-    version = "2.1.0"
+    version = "2.2.0"
     )]
 struct Args {
     /// Username, if not provided, taken from USER env variable
@@ -292,6 +292,84 @@ fn get_cert_validity(cert_path: &str) -> Result<String> {
     Ok("Valid: unknown".to_string())
 }
 
+/// Check if certificate is still valid (not expired)
+fn is_cert_valid(cert_path: &str) -> bool {
+    let output = match std::process::Command::new("ssh-keygen")
+        .arg("-L")
+        .arg("-f")
+        .arg(cert_path)
+        .output()
+    {
+        Ok(output) => output,
+        Err(_) => return false,
+    };
+
+    if !output.status.success() {
+        return false;
+    }
+
+    let output_str = String::from_utf8_lossy(&output.stdout);
+    
+    // Extract the validity dates
+    for line in output_str.lines() {
+        if line.trim().starts_with("Valid:") {
+            // Check if certificate contains "forever" or check actual dates
+            if line.contains("forever") {
+                return true;
+            }
+            
+            // Look for "to" in the line to find the expiration date
+            // Format: "Valid: from 2026-04-02T10:56:00 to 2026-04-03T10:57:10"
+            if let Some(to_idx) = line.find(" to ") {
+                let after_to = &line[to_idx + 4..].trim();
+                
+                // Parse the expiration date (without timezone, assume UTC)
+                let exp_date_str = after_to.split_whitespace().next().unwrap_or("");
+                
+                // Try to parse as naive datetime and assume UTC
+                if let Ok(exp_time) = chrono::NaiveDateTime::parse_from_str(exp_date_str, "%Y-%m-%dT%H:%M:%S") {
+                    let exp_time_utc = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(exp_time, chrono::Utc);
+                    let now = chrono::Utc::now();
+                    return exp_time_utc > now;
+                }
+            }
+            break;
+        }
+    }
+    
+    false
+}
+
+/// Remove stale certificate files
+fn remove_cert_files(key_path: &PathBuf) -> Result<()> {
+    let cert_path = key_path
+        .with_extension("")
+        .with_extension("pub")
+        .with_extension("");
+    let cert_path_str = format!("{}-cert.pub", cert_path.display());
+    let pub_path = key_path.with_extension("pub");
+
+    // Remove private key
+    if key_path.exists() {
+        fs::remove_file(key_path).context("Failed to remove stale private key")?;
+        println!("Removed stale private key: {}", key_path.display());
+    }
+
+    // Remove certificate
+    if PathBuf::from(&cert_path_str).exists() {
+        fs::remove_file(&cert_path_str).context("Failed to remove stale certificate")?;
+        println!("Removed stale certificate: {}", cert_path_str);
+    }
+
+    // Remove public key
+    if pub_path.exists() {
+        fs::remove_file(&pub_path).context("Failed to remove stale public key")?;
+        println!("Removed stale public key: {}", pub_path.display());
+    }
+
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // Parse command line arguments
@@ -325,6 +403,22 @@ async fn main() -> Result<()> {
     // Determine output path
     let home = dirs::home_dir().context("Could not determine home directory")?;
     let key_path = home.join(".ssh").join("nersc");
+
+    // Check if certificate already exists and is valid
+    let cert_path_str = format!("{}-cert.pub", key_path.display());
+    if key_path.exists() && PathBuf::from(&cert_path_str).exists() {
+        if is_cert_valid(&cert_path_str) {
+            println!("Valid certificate already exists: {}", cert_path_str);
+            if let Ok(validity) = get_cert_validity(&cert_path_str) {
+                println!("Key is {}", validity.to_lowercase());
+            }
+            println!("No need to generate a new certificate.");
+            return Ok(());
+        } else {
+            println!("Certificate has expired or is invalid.");
+            remove_cert_files(&key_path)?;
+        }
+    }
 
     // Retrieve credentials from keychain
     let password = get_password(&username)

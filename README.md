@@ -14,7 +14,7 @@ cargo build --release
 cargo install --path .
 
 # Or from GitHub
-cargo install --git https://github.com/aryabhatt/sshproxy-rust --tag v2.1.1
+cargo install --git https://github.com/aryabhatt/sshproxy-rust --tag v2.2.0
 ```
 
 ### First-Time Setup
@@ -67,6 +67,8 @@ Certificates are saved to:
 - Private key: `~/.ssh/nersc`
 - Certificate: `~/.ssh/nersc-cert.pub`
 - Public key: `~/.ssh/nersc.pub`
+
+If a valid certificate already exists, it is reused and no credentials are requested. Expired certificates are removed and replaced automatically.
 
 On Windows, `~` is your user profile folder (`%USERPROFILE%`), and `ssh-keygen` comes from the built-in Windows OpenSSH Client.
 

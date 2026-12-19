@@ -30,8 +30,8 @@ A stripped-down Rust implementation of NERSC's SSH Proxy client that securely st
 - **Automatic TOTP generation** from stored secret
 - **Async REST API** calls using reqwest
 - **Minimal dependencies** and clean code
-- **Proper file permissions** (600 for private keys)
-- **Cross-platform** support for macOS and Linux
+- **Proper file permissions** (600 for private keys on macOS and Linux)
+- **Cross-platform** support for macOS, Linux, and Windows
 - **Certificate validation** and automatic expiry display
 
 ---
@@ -40,9 +40,9 @@ A stripped-down Rust implementation of NERSC's SSH Proxy client that securely st
 
 ### Prerequisites
 
-- **Operating System**: macOS or Linux
+- **Operating System**: macOS, Linux, or Windows
 - **Rust**: Latest stable version recommended (minimum 1.70+)
-- **SSH Tools**: `ssh-keygen` must be available in your PATH
+- **SSH Tools**: `ssh-keygen` must be available in your PATH (on Windows, the built-in OpenSSH Client provides it)
 
 ### From Source
 
@@ -56,7 +56,7 @@ cargo build --release
 cargo install --path .
 ```
 
-The binary will be installed to `$HOME/.cargo/bin/sshproxy-rust`
+The binary will be installed to `$HOME/.cargo/bin/sshproxy-rust` (`%USERPROFILE%\.cargoin\sshproxy-rust.exe` on Windows)
 
 ### From GitHub Release
 
@@ -67,7 +67,7 @@ Install a specific version directly from GitHub:
 cargo install --git https://github.com/aryabhatt/sshproxy-rust
 
 # Install specific version
-cargo install --git https://github.com/aryabhatt/sshproxy-rust --tag v2.0.0
+cargo install --git https://github.com/aryabhatt/sshproxy-rust --tag v2.1.1
 ```
 
 ---
@@ -90,7 +90,9 @@ You will be prompted to enter your NERSC password securely.
 sshproxy-rust --update-secret
 ```
 
-You will be prompted to enter your TOTP secret. This not the 6-digit code from authenticator app. Visit [NERSC](https://docs.nersc.gov/connect/mfa/) is generate a MFA Secret.
+You will be prompted to enter your TOTP secret. This is not the 6-digit code from your authenticator app; it is the base32 MFA secret key (letters A-Z and digits 2-7). Visit [NERSC](https://docs.nersc.gov/connect/mfa/) to generate an MFA secret.
+
+You can paste the secret as shown: dashes, spaces, lowercase letters and trailing `=` padding are ignored.
 
 **Note:** Both credentials must be set before you can generate SSH keys.
 
@@ -125,7 +127,7 @@ The tool saves SSH keys and certificates to the following locations:
 - **Certificate**: `~/.ssh/nersc-cert.pub`
 - **Public key**: `~/.ssh/nersc.pub`
 
-All keys are automatically set to `600` permissions (owner read/write only).
+On macOS and Linux, the private key is set to `600` permissions (owner read/write only). On Windows, files go under `%USERPROFILE%\.ssh\` and keep the folder's default permissions, which Windows OpenSSH accepts.
 
 ### Credential Storage
 
@@ -143,6 +145,10 @@ Credentials are stored securely in system-native credential storage by default:
     password manager or a Secret-Service-backed keyring both require infrastructure (a
     CLI login, or a running desktop keyring daemon) that isn't guaranteed to be present
     in that environment
+  - Service names: `NERSC` and `NERSC_SECRET`
+
+- **Windows**: Credential Manager (Windows Credentials)
+  - Persists across reboots
   - Service names: `NERSC` and `NERSC_SECRET`
 
 The service name defaults to `NERSC` and can be overridden in
@@ -206,7 +212,7 @@ ssh perlmutter
 sshproxy-rust [OPTIONS] [USERNAME]
 
 Arguments:
-  [USERNAME]                  NERSC username [default: $USER environment variable]
+  [USERNAME]                  NERSC username [default: $USER, or %USERNAME% on Windows]
 
 Options:
   -p, --update-password       Update NERSC password in credential storage
@@ -224,7 +230,7 @@ Options:
 sshproxy-rust
 ```
 
-Uses the `$USER` environment variable as the NERSC username.
+Uses the `$USER` environment variable (or `%USERNAME%` on Windows) as the NERSC username. Pass your NERSC username explicitly if it differs from your local one.
 
 #### Generate SSH certificate (specific user)
 
@@ -268,7 +274,7 @@ The tool follows a six-step process to generate SSH credentials:
 4. **Key Processing**: Extracts private key and certificate from the combined response
 
 5. **File Management**: 
-   - Saves private key to `~/.ssh/nersc` with 600 permissions
+   - Saves private key to `~/.ssh/nersc` (with 600 permissions on macOS and Linux)
    - Extracts and saves certificate to `~/.ssh/nersc-cert.pub`
    - Generates and saves public key to `~/.ssh/nersc.pub` using `ssh-keygen`
 
@@ -288,7 +294,7 @@ The tool follows a six-step process to generate SSH credentials:
 
 - ✅ **No plaintext storage**: Credentials stored in OS-native secure storage or an age-encrypted file
 - ✅ **TOTP on-the-fly**: TOTP codes generated dynamically, never stored
-- ✅ **Secure file permissions**: Private keys and the local credentials file automatically set to 600
+- ✅ **Secure file permissions**: Private keys and the local credentials file automatically set to 600 on macOS and Linux
 - ✅ **HTTPS-only**: All API communication encrypted via TLS
 - ✅ **No credential logging**: Passwords and secrets never logged
 
@@ -296,12 +302,13 @@ The tool follows a six-step process to generate SSH credentials:
 
 - **macOS Keychain**: Credentials protected by Keychain encryption, same security as Safari passwords
 - **Linux Kernel Keyring**: Session-based storage, cleared on logout
+- **Windows Credential Manager**: Credentials encrypted with your Windows account (DPAPI) and persist across reboots
 - **Local Encrypted File**: Protected by a passphrase-derived key (scrypt, via the `age`
   format); strength depends entirely on passphrase quality. File permissions are set to
   600 on unix as defense-in-depth — the encryption itself is the primary protection on
   all platforms, including Windows, where no filesystem ACL lockdown is applied.
 - **HTTPS Basic Auth**: Password and OTP combined and sent via HTTPS Basic Authentication
-- **Private Key Protection**: Files created with restrictive permissions from the start
+- **Private Key Protection**: On macOS and Linux, private keys are restricted to the owner (600). On Windows, they inherit the permissions of your `%USERPROFILE%\.ssh` folder
 
 ### Best Practices
 
@@ -346,6 +353,19 @@ sshproxy-rust --update-secret
   # RHEL/CentOS/Fedora
   sudo dnf install openssh-clients
   ```
+- **Windows**: Install the OpenSSH Client (Settings > System > Optional features), or in an admin PowerShell:
+  ```powershell
+  Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0
+  ```
+
+### "Failed to decode base32 OTP secret"
+
+**Cause**: The stored secret contains characters that are not valid base32. Dashes, spaces, lowercase letters and `=` padding are accepted, but other characters (for example `0`, `1`, `8` or punctuation) are not. This usually means a typo, or the 6-digit code was entered instead of the secret.
+
+**Solution**: Re-enter the secret key from NERSC MFA setup:
+```bash
+sshproxy-rust --update-secret
+```
 
 ### "Permission denied" errors
 
@@ -358,6 +378,12 @@ mkdir -p ~/.ssh
 chmod 700 ~/.ssh
 
 # Re-run sshproxy-rust (it will set correct permissions)
+sshproxy-rust
+```
+
+On Windows (PowerShell):
+```powershell
+New-Item -ItemType Directory -Force $env:USERPROFILE\.ssh
 sshproxy-rust
 ```
 
@@ -484,7 +510,7 @@ Core dependencies:
 - **tokio** - Async runtime
 - **reqwest** - HTTP client for API requests
 - **security-framework** - macOS Keychain access (macOS only)
-- **keyring** - Linux kernel keyring access (Linux only)
+- **keyring** - Linux kernel keyring and Windows Credential Manager access (Linux and Windows)
 - **totp-lite** - TOTP code generation
 - **data-encoding** - Base32 decoding for TOTP secrets
 - **rpassword** - Secure password input (no echo)
@@ -562,11 +588,11 @@ This project maintains the same license as the original NERSC sshproxy to ensure
 
 ### Q: Can I use this on Windows?
 
-**A:** Not currently. The tool supports macOS and Linux only. Windows support may be added in the future.
+**A:** Yes. Since v2.1.0, Windows is supported. Credentials are stored in Windows Credential Manager, keys are saved to `%USERPROFILE%\.ssh\`, and the built-in Windows OpenSSH Client provides `ssh-keygen`.
 
 ### Q: Where can I find my TOTP secret?
 
-**A:** Your TOTP secret is provided when you first set up MFA at NERSC. Check your authenticator app settings or contact NERSC support.
+**A:** Your TOTP secret is provided when you first set up MFA at NERSC. Check your authenticator app settings or contact NERSC support. It is a base32 string (letters A-Z and digits 2-7); you can paste it with or without dashes or spaces.
 
 ### Q: Can I customize the output file location?
 
@@ -578,6 +604,6 @@ This project maintains the same license as the original NERSC sshproxy to ensure
 
 ---
 
-**Version**: 2.0.0  
-**Last Updated**: 2024-01-15  
+**Version**: 2.2.0  
+**Last Updated**: 2026-11-18  
 **Maintainer**: [@aryabhatt](https://github.com/aryabhatt)

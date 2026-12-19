@@ -18,7 +18,7 @@ use config::load_config;
     version = "2.2.0"
     )]
 struct Args {
-    /// Username, if not provided, taken from USER env variable
+    /// Username; defaults to the USER (or Windows USERNAME) env variable
     // #[clap(long, env = "USER")]
     username: Option<String>,
 

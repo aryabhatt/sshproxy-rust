@@ -1,29 +1,21 @@
 use anyhow::{Context, Result};
 use clap::Parser;
-use reqwest::Client;
-
-// Platform-specific imports
-#[cfg(target_os = "macos")]
-use security_framework::passwords::{get_generic_password, set_generic_password};
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-use keyring::Entry;
-
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::env;
 use std::path::PathBuf;
-use std::{env, fs};
 
-const SERVICE_NAME: &str = "NERSC";
-const URL: &str = "https://sshproxy.nersc.gov";
-const SCOPE: &str = "default";
+mod config;
+mod crypto;
+mod providers;
+mod ssh_key;
+
+use config::load_config;
 
 #[derive(Parser)]
 #[command(
     author = "Dinesh Kumar",
     about = "Retrieve NERSC SSH keys using system credential storage",
     long_about = None,
-    version = "2.1.1"
+    version = "2.2.0"
     )]
 struct Args {
     /// Username; defaults to the USER (or Windows USERNAME) env variable
@@ -37,273 +29,17 @@ struct Args {
     /// Update NERSC TOTP secret in system credential storage
     #[clap(long)]
     update_secret: bool,
-}
 
-/// NERSC passwords expire every year.
-#[cfg(target_os = "macos")]
-fn update_password(username: &str, password: &str) -> Result<()> {
-    // save password
-    set_generic_password(SERVICE_NAME, username, password.as_bytes())
-        .context("Failed to save password to keychain")?;
-    Ok(())
-}
-/// usually totp secrets do not expire
-#[cfg(target_os = "macos")]
-fn update_secret(username: &str, otp_secret: &str) -> Result<()> {
-    // save otp secret
-    let service = format!("{}_SECRET", SERVICE_NAME);
-    set_generic_password(&service, username, otp_secret.as_bytes())
-        .context("Failed to save OTP secret to keychain")?;
-    Ok(())
-}
-
-/// Retrieve password from macOS Keychain
-#[cfg(target_os = "macos")]
-fn get_password(username: &str) -> Result<String> {
-    let password = get_generic_password(SERVICE_NAME, username)
-        .context("Failed to retrieve password from keychain")?;
-    Ok(String::from_utf8(password.to_vec())?)
-}
-
-/// Retrieve OTP secret from macOS Keychain
-#[cfg(target_os = "macos")]
-fn get_otp_secret(username: &str) -> Result<String> {
-    let service = format!("{}_SECRET", SERVICE_NAME);
-    let secret = get_generic_password(&service, username)
-        .context("Failed to retrieve OTP secret from keychain")?;
-    Ok(String::from_utf8(secret.to_vec())?)
-}
-
-/// NERSC passwords expire every year.
-#[cfg(target_os = "linux")]
-fn update_password(username: &str, password: &str) -> Result<()> {
-    let entry = Entry::new(SERVICE_NAME, username).context("Failed to create keyring entry")?;
-    entry
-        .set_password(password)
-        .context("Failed to save password to credential storage")?;
-    Ok(())
-}
-
-/// usually totp secrets do not expire
-#[cfg(target_os = "linux")]
-fn update_secret(username: &str, otp_secret: &str) -> Result<()> {
-    let service = format!("{}_SECRET", SERVICE_NAME);
-    let entry = Entry::new(&service, username).context("Failed to create keyring entry")?;
-    entry
-        .set_password(otp_secret)
-        .context("Failed to save OTP secret to credential storage")?;
-    Ok(())
-}
-
-/// Retrieve password from credential storage
-#[cfg(target_os = "linux")]
-fn get_password(username: &str) -> Result<String> {
-    let entry = Entry::new(SERVICE_NAME, username).context("Failed to create keyring entry")?;
-    entry
-        .get_password()
-        .context("Failed to retrieve password from credential storage")
-}
-
-/// Retrieve OTP secret from credential storage
-#[cfg(target_os = "linux")]
-fn get_otp_secret(username: &str) -> Result<String> {
-    let service = format!("{}_SECRET", SERVICE_NAME);
-    let entry = Entry::new(&service, username).context("Failed to create keyring entry")?;
-    entry
-        .get_password()
-        .context("Failed to retrieve OTP secret from credential storage")
-}
-
-/// NERSC passwords expire every year.
-#[cfg(target_os = "windows")]
-fn update_password(username: &str, password: &str) -> Result<()> {
-    let entry = Entry::new(SERVICE_NAME, username).context("Failed to create keyring entry")?;
-    entry
-        .set_password(password)
-        .context("Failed to save password to credential storage")?;
-    Ok(())
-}
-
-/// usually totp secrets do not expire
-#[cfg(target_os = "windows")]
-fn update_secret(username: &str, otp_secret: &str) -> Result<()> {
-    let service = format!("{}_SECRET", SERVICE_NAME);
-    let entry = Entry::new(&service, username).context("Failed to create keyring entry")?;
-    entry
-        .set_password(otp_secret)
-        .context("Failed to save OTP secret to credential storage")?;
-    Ok(())
-}
-
-/// Retrieve password from credential storage
-#[cfg(target_os = "windows")]
-fn get_password(username: &str) -> Result<String> {
-    let entry = Entry::new(SERVICE_NAME, username).context("Failed to create keyring entry")?;
-    entry
-        .get_password()
-        .context("Failed to retrieve password from credential storage")
-}
-
-/// Retrieve OTP secret from credential storage
-#[cfg(target_os = "windows")]
-fn get_otp_secret(username: &str) -> Result<String> {
-    let service = format!("{}_SECRET", SERVICE_NAME);
-    let entry = Entry::new(&service, username).context("Failed to create keyring entry")?;
-    entry
-        .get_password()
-        .context("Failed to retrieve OTP secret from credential storage")
-}
-
-/// Generate TOTP code from secret
-fn generate_totp(secret: &str) -> Result<String> {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    use totp_lite::{totp_custom, Sha1};
-
-    // Normalize: secrets are often displayed grouped ("ABCD-EFGH" / "abcd efgh")
-    // and sometimes include '=' padding. Strip those before decoding.
-    let normalized: String = secret
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '=')
-        .collect::<String>()
-        .to_uppercase();
-
-    // Decode base32 secret
-    let secret_bytes = data_encoding::BASE32_NOPAD
-        .decode(normalized.as_bytes())
-        .context("Failed to decode base32 OTP secret (expected characters A-Z and 2-7)")?;
-
-    // Get current Unix timestamp
-    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-
-    // Generate TOTP (30 second interval, 6 digits)
-    let totp = totp_custom::<Sha1>(30, 6, &secret_bytes, timestamp);
-
-    Ok(format!("{:06}", totp))
-}
-
-/// Request SSH key and certificate from sshproxy API
-async fn request_ssh_key(username: &str, password_otp: &str) -> Result<String> {
-    let endpoint = format!("{}/create_pair/{}/", URL, SCOPE);
-
-    let client = Client::builder()
-        .http1_only()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-
-    let request = client
-        .post(&endpoint)
-        .basic_auth(username, Some(password_otp));
-
-    let response = request
-        .send()
-        .await
-        .context("Failed to send request to sshproxy server")?;
-
-    let status = response.status();
-    let body = response.text().await?;
-
-    if !status.is_success() {
-        anyhow::bail!("Server returned error: {} - {}", status, body);
-    }
-
-    // Check for authentication failure
-    if body.contains("Authentication failed") {
-        anyhow::bail!("Authentication failed. Check your password and OTP");
-    }
-
-    // Check for valid RSA private key
-    if !body.contains("-----BEGIN RSA PRIVATE KEY-----")
-        && !body.contains("-----BEGIN OPENSSH PRIVATE KEY-----")
-    {
-        anyhow::bail!(
-            "Response does not contain a valid SSH private key:\n{}",
-            body
-        );
-    }
-
-    Ok(body)
-}
-
-/// Extract certificate from combined key file
-fn extract_certificate(key_content: &str) -> Result<String> {
-    for line in key_content.lines() {
-        if line.contains("ssh-rsa") || line.contains("ssh-ed25519") {
-            return Ok(line.to_string());
-        }
-    }
-    anyhow::bail!("No certificate found in key file")
-}
-
-/// Save key files to disk with proper permissions
-fn save_key_files(key_path: &PathBuf, key_content: &str, cert_content: &str) -> Result<()> {
-    // Save private key
-    fs::write(key_path, key_content).context("Failed to write private key")?;
-
-    // Set permissions to 600 (Unix only)
-    #[cfg(unix)]
-    {
-        let metadata = fs::metadata(key_path)?;
-        let mut permissions = metadata.permissions();
-        permissions.set_mode(0o600);
-        fs::set_permissions(key_path, permissions)?;
-    }
-
-    // Save certificate
-    let cert_path = key_path
-        .with_extension("")
-        .with_extension("pub")
-        .with_extension("");
-    let cert_path = format!("{}-cert.pub", cert_path.display());
-    fs::write(&cert_path, cert_content).context("Failed to write certificate")?;
-
-    // Generate and save public key using ssh-keygen
-    let output = std::process::Command::new("ssh-keygen")
-        .arg("-y")
-        .arg("-f")
-        .arg(key_path)
-        .output()
-        .context("Failed to generate public key with ssh-keygen")?;
-
-    if !output.status.success() {
-        anyhow::bail!(
-            "ssh-keygen failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    let pub_path = key_path.with_extension("pub");
-    fs::write(&pub_path, output.stdout).context("Failed to write public key")?;
-
-    Ok(())
-}
-
-/// Get certificate validity information
-fn get_cert_validity(cert_path: &str) -> Result<String> {
-    let output = std::process::Command::new("ssh-keygen")
-        .arg("-L")
-        .arg("-f")
-        .arg(cert_path)
-        .output()
-        .context("Failed to read certificate with ssh-keygen")?;
-
-    if !output.status.success() {
-        anyhow::bail!("ssh-keygen -L failed");
-    }
-
-    let output_str = String::from_utf8_lossy(&output.stdout);
-    for line in output_str.lines() {
-        if line.trim().starts_with("Valid:") {
-            return Ok(line.trim().to_string());
-        }
-    }
-
-    Ok("Valid: unknown".to_string())
+    /// Path to config file
+    #[clap(long)]
+    config: Option<PathBuf>,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     // Parse command line arguments
     let args = Args::parse();
+    let config = load_config(args.config.as_ref())?;
 
     // get username
     let username = args.username.unwrap_or_else(|| {
@@ -312,20 +48,22 @@ async fn main() -> Result<()> {
             .unwrap_or_else(|_| whoami::username())
     });
 
+    let can_update = providers::supports_direct_update(config.credential_source);
+
     // check if we need to update password
-    if args.update_password {
+    if args.update_password && can_update {
         println!("Enter new password for user {}: ", username);
         let password = rpassword::read_password().context("Failed to read password")?;
-        update_password(&username, &password)?;
+        providers::update_password(&username, &password, &config)?;
         println!("Password updated successfully.");
         return Ok(());
     }
 
     // check if we need to update otp secret
-    if args.update_secret {
+    if args.update_secret && can_update {
         println!("Enter TOTP secret for user {}: ", username);
         let otp_secret = rpassword::read_password().context("Failed to read OTP secret")?;
-        update_secret(&username, &otp_secret)?;
+        providers::update_secret(&username, &otp_secret, &config)?;
         println!("OTP secret updated successfully.");
         return Ok(());
     }
@@ -334,74 +72,42 @@ async fn main() -> Result<()> {
     let home = dirs::home_dir().context("Could not determine home directory")?;
     let key_path = home.join(".ssh").join("nersc");
 
-    // Retrieve credentials from keychain
-    let password = get_password(&username)
-        .context("Failed to get password. Run with --update-password first")?;
+    // Check if certificate already exists and is valid
+    let cert_path_str = format!("{}-cert.pub", key_path.display());
+    if key_path.exists() && PathBuf::from(&cert_path_str).exists() {
+        if ssh_key::is_cert_valid(&cert_path_str) {
+            println!("Valid certificate already exists: {}", cert_path_str);
+            if let Ok(validity) = ssh_key::get_cert_validity(&cert_path_str) {
+                println!("Key is {}", validity.to_lowercase());
+            }
+            println!("No need to generate a new certificate.");
+            return Ok(());
+        } else {
+            println!("Certificate has expired or is invalid.");
+            ssh_key::remove_cert_files(&key_path)?;
+        }
+    }
 
-    let otp_secret = get_otp_secret(&username)
-        .context("Failed to get OTP secret. Run with --update-secret first")?;
-
-    // Generate TOTP code
-    let totp_code = generate_totp(&otp_secret)?;
-
-    // Combine password and OTP
-    let password_otp = format!("{}{}", password, totp_code);
+    let password_otp = providers::get_password_otp(&username, &config)?;
 
     println!("Requesting SSH key for user: {}", username);
 
     // Request key from API
-    let key_content = request_ssh_key(&username, &password_otp).await?;
+    let key_content = ssh_key::request_ssh_key(&username, &password_otp).await?;
 
     // Extract certificate
-    let cert_content = extract_certificate(&key_content)?;
+    let cert_content = ssh_key::extract_certificate(&key_content)?;
 
     // Save files
-    save_key_files(&key_path, &key_content, &cert_content)?;
+    ssh_key::save_key_files(&key_path, &key_content, &cert_content)?;
 
     println!("Successfully obtained ssh key: {}", key_path.display());
 
     // Show validity
     let cert_path = format!("{}-cert.pub", key_path.display());
-    if let Ok(validity) = get_cert_validity(&cert_path) {
+    if let Ok(validity) = ssh_key::get_cert_validity(&cert_path) {
         println!("Key is {}", validity.to_lowercase());
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // "12345678901234567890" in base32 (RFC 6238 SHA1 test key)
-    const SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
-
-    #[test]
-    fn totp_accepts_plain_secret() {
-        assert_eq!(generate_totp(SECRET).unwrap().len(), 6);
-    }
-
-    #[test]
-    fn totp_ignores_dashes_spaces_case_and_padding() {
-        let plain = generate_totp(SECRET).unwrap();
-        for v in [
-            "GEZD-GNBV-GY3T-QOJQ-GEZD-GNBV-GY3T-QOJQ",
-            "gezd gnbv gy3t qojq gezd gnbv gy3t qojq",
-            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ====",
-        ] {
-            assert_eq!(generate_totp(v).unwrap(), plain, "variant {v}");
-        }
-    }
-
-    #[test]
-    fn totp_rejects_invalid_characters() {
-        assert!(generate_totp("NOT-BASE32-!!!1").is_err());
-    }
-
-    #[test]
-    fn rfc6238_vector() {
-        use totp_lite::{totp_custom, Sha1};
-        // RFC 6238: T=59 -> 94287082 (8 digits); last 6 digits = 287082
-        assert_eq!(totp_custom::<Sha1>(30, 6, b"12345678901234567890", 59), "287082");
-    }
 }

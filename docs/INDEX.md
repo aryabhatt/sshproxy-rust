@@ -26,7 +26,7 @@ A stripped-down Rust implementation of NERSC's SSH Proxy client that securely st
 
 ## Features
 
-- **Secure credential storage** using macOS Keychain, Linux kernel keyring, or Windows Credential Manager
+- **Secure credential storage** using macOS Keychain, Linux kernel keyring, Windows Credential Manager, or an age-encrypted local file
 - **Automatic TOTP generation** from stored secret
 - **Async REST API** calls using reqwest
 - **Minimal dependencies** and clean code
@@ -131,7 +131,7 @@ On macOS and Linux, the private key is set to `600` permissions (owner read/writ
 
 ### Credential Storage
 
-Credentials are stored securely in system-native credential storage:
+Credentials are stored securely in system-native credential storage by default:
 
 - **macOS**: Keychain
   - Service: `NERSC` (password)
@@ -140,12 +140,50 @@ Credentials are stored securely in system-native credential storage:
   
 - **Linux**: Kernel keyring
   - Session keyring: Persists until logout
-  - For persistent storage across reboots, consider using `user` keyring or a password manager
+  - For persistent storage across logins/reboots without a desktop/D-Bus session (e.g.
+    headless SSH to a login node), use `credential_source = "local"` (see below) — a
+    password manager or a Secret-Service-backed keyring both require infrastructure (a
+    CLI login, or a running desktop keyring daemon) that isn't guaranteed to be present
+    in that environment
   - Service names: `NERSC` and `NERSC_SECRET`
 
 - **Windows**: Credential Manager (Windows Credentials)
   - Persists across reboots
   - Service names: `NERSC` and `NERSC_SECRET`
+
+The service name defaults to `NERSC` and can be overridden in
+`~/.config/sshproxy-rust/config.toml`:
+
+```toml
+[system]
+service_name = "MYSITE"
+```
+
+**Local Encrypted File**
+
+```toml
+credential_source = "local"
+
+[local_file]
+# path = "/custom/path/credentials.age"
+```
+
+Stores your NERSC password and TOTP secret in an age-encrypted file (default:
+`~/.config/sshproxy-rust/credentials.age`), protected by a passphrase you enter
+interactively. Run `sshproxy-rust --update-password` and `sshproxy-rust --update-secret`
+to create/update the file — you'll be prompted for the passphrase (and asked to confirm
+it the first time the file is created). The passphrase is never stored anywhere and must
+be re-entered every time credentials are read or updated. Uses
+[age](https://age-encryption.org)'s scrypt-based passphrase encryption; losing the
+passphrase means losing access to the stored credentials with no recovery path.
+
+This is the recommended way to get credential persistence across logins/reboots on
+headless Linux systems: unlike a Secret-Service-backed keyring (e.g. GNOME Keyring/
+KWallet, as used by crates like `oo7` or `keyring`'s `secret-service` backends), it has
+no D-Bus/desktop-session dependency, so it works the same whether you're on a desktop or
+SSH'ed into a login node with no desktop environment running.
+
+Use `sshproxy-rust --config /path/to/config.toml` to load a non-default config file.
 
 ### Using with SSH
 
@@ -179,6 +217,7 @@ Arguments:
 Options:
   -p, --update-password       Update NERSC password in credential storage
       --update-secret         Update NERSC TOTP secret in credential storage
+      --config <CONFIG>       Path to config file
   -h, --help                  Print help
   -V, --version              Print version
 ```
@@ -211,6 +250,9 @@ sshproxy-rust --update-password
 sshproxy-rust --update-secret
 ```
 
+`--update-password` and `--update-secret` also work when `credential_source` is `local`
+(you'll be prompted for the passphrase each time).
+
 #### Check version
 
 ```bash
@@ -223,9 +265,9 @@ sshproxy-rust --version
 
 The tool follows a six-step process to generate SSH credentials:
 
-1. **Credential Retrieval**: Loads password and OTP secret from system credential storage for the current user
+1. **Credential Retrieval**: Loads password and OTP from system credential storage or an age-encrypted local file
 
-2. **TOTP Generation**: Generates current TOTP code (6-digit, 30-second interval) using SHA1 algorithm
+2. **TOTP Generation**: Generates the current TOTP code from the stored secret for both the system storage and local file sources
 
 3. **API Request**: POSTs to `https://sshproxy.nersc.gov/create_pair/default/` with HTTP Basic Auth (username:password+OTP)
 
@@ -250,9 +292,9 @@ The tool follows a six-step process to generate SSH credentials:
 
 ### Security Features
 
-- ✅ **No plaintext storage**: Credentials stored in OS-native secure storage
+- ✅ **No plaintext storage**: Credentials stored in OS-native secure storage or an age-encrypted file
 - ✅ **TOTP on-the-fly**: TOTP codes generated dynamically, never stored
-- ✅ **Secure file permissions**: Private keys automatically set to 600 on macOS and Linux
+- ✅ **Secure file permissions**: Private keys and the local credentials file automatically set to 600 on macOS and Linux
 - ✅ **HTTPS-only**: All API communication encrypted via TLS
 - ✅ **No credential logging**: Passwords and secrets never logged
 
@@ -261,6 +303,10 @@ The tool follows a six-step process to generate SSH credentials:
 - **macOS Keychain**: Credentials protected by Keychain encryption, same security as Safari passwords
 - **Linux Kernel Keyring**: Session-based storage, cleared on logout
 - **Windows Credential Manager**: Credentials encrypted with your Windows account (DPAPI) and persist across reboots
+- **Local Encrypted File**: Protected by a passphrase-derived key (scrypt, via the `age`
+  format); strength depends entirely on passphrase quality. File permissions are set to
+  600 on unix as defense-in-depth — the encryption itself is the primary protection on
+  all platforms, including Windows, where no filesystem ACL lockdown is applied.
 - **HTTPS Basic Auth**: Password and OTP combined and sent via HTTPS Basic Authentication
 - **Private Key Protection**: On macOS and Linux, private keys are restricted to the owner (600). On Windows, they inherit the permissions of your `%USERPROFILE%\.ssh` folder
 
@@ -469,6 +515,8 @@ Core dependencies:
 - **data-encoding** - Base32 decoding for TOTP secrets
 - **rpassword** - Secure password input (no echo)
 - **dirs** - Cross-platform home directory detection
+- **toml** - Configuration file parsing
+- **age** - Passphrase-based (scrypt) encryption for the local encrypted credentials file
 
 ---
 
@@ -556,6 +604,6 @@ This project maintains the same license as the original NERSC sshproxy to ensure
 
 ---
 
-**Version**: 2.1.1  
+**Version**: 2.2.0  
 **Last Updated**: 2026-11-18  
 **Maintainer**: [@aryabhatt](https://github.com/aryabhatt)

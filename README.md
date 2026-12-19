@@ -2,7 +2,7 @@
 
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://aryabhatt.github.io/sshproxy-rust/)
 
-A stripped-down Rust implementation of NERSC's SSH Proxy client that securely stores credentials in system credential storage and automatically generates TOTP codes.
+A stripped-down Rust implementation of NERSC's SSH Proxy client that securely stores credentials in system credential storage or an age-encrypted local file, and automatically generates SSH certificates.
 
 ## Quick Start
 
@@ -33,6 +33,25 @@ Credentials are stored securely in system credential storage:
 - **macOS**: Keychain under services `NERSC` (for password) and `NERSC_SECRET` (for TOTP secret)
 - **Linux**: Kernel keyring under the same service names
 - **Windows**: Credential Manager under the same service names
+
+The service name defaults to `NERSC` and can be overridden in `~/.config/sshproxy-rust/config.toml`:
+
+```toml
+[system]
+service_name = "MYSITE"
+```
+
+Or store credentials in an age-encrypted local file, protected by a passphrase you enter interactively (never stored):
+
+```toml
+credential_source = "local"
+
+[local_file]
+# path = "/custom/path/credentials.age"   # optional, defaults to
+                                            # ~/.config/sshproxy-rust/credentials.age
+```
+
+`--update-password` and `--update-secret` work for both `system` and `local` sources (for `local`, you'll be prompted for a passphrase, and asked to confirm it the first time the file is created).
 
 ### Generate SSH Certificate
 

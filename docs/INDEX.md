@@ -67,7 +67,7 @@ Install a specific version directly from GitHub:
 cargo install --git https://github.com/aryabhatt/sshproxy-rust
 
 # Install specific version
-cargo install --git https://github.com/aryabhatt/sshproxy-rust --tag v2.1.1
+cargo install --git https://github.com/aryabhatt/sshproxy-rust --tag v2.2.0
 ```
 
 ---
